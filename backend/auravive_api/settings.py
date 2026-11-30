@@ -1,8 +1,9 @@
 import os
-from pathlib import Path
 from datetime import timedelta
+from pathlib import Path
 
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 
@@ -11,25 +12,43 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 
+def env_list(name, default=""):
+    """Read a comma-separated environment variable as a list."""
+    return [
+        item.strip()
+        for item in os.getenv(name, default).split(",")
+        if item.strip()
+    ]
+
+
 # ============================================================
 # SECURITY
 # ============================================================
 
-SECRET_KEY = os.getenv(
-    "SECRET_KEY",
-    "django-insecure-default-key-for-development-only",
+# Safe by default: debug mode must be switched on explicitly (DEBUG=True in
+# your local .env file). Production never needs to set it.
+DEBUG = os.getenv("DEBUG", "False").lower() == "true"
+
+SECRET_KEY = os.getenv("SECRET_KEY")
+
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = "django-insecure-local-development-key-do-not-use-in-production"
+    else:
+        raise ImproperlyConfigured(
+            "The SECRET_KEY environment variable is required when DEBUG is False."
+        )
+
+ALLOWED_HOSTS = env_list(
+    "ALLOWED_HOSTS",
+    "localhost,127.0.0.1,auravive-p1cr.onrender.com",
 )
 
-DEBUG = os.getenv("DEBUG", "True").lower() == "true"
+# Render provides the service hostname automatically.
+RENDER_HOST = os.getenv("RENDER_EXTERNAL_HOSTNAME")
 
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.getenv(
-        "ALLOWED_HOSTS",
-        "localhost,127.0.0.1,auravive-p1cr.onrender.com",
-    ).split(",")
-    if host.strip()
-]
+if RENDER_HOST and RENDER_HOST not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RENDER_HOST)
 
 
 # ============================================================
@@ -80,24 +99,20 @@ MIDDLEWARE = [
 # CORS
 # ============================================================
 
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "https://auravive1.onrender.com",
-]
+CORS_ALLOWED_ORIGINS = ["https://auravive1.onrender.com"]
 
-# Also allow additional origins from Render environment variables
-extra_cors_origins = os.getenv("CORS_ALLOWED_ORIGINS", "")
+if DEBUG:
+    CORS_ALLOWED_ORIGINS += [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
 
-if extra_cors_origins:
-    CORS_ALLOWED_ORIGINS.extend(
-        origin.strip()
-        for origin in extra_cors_origins.split(",")
-        if origin.strip()
-    )
-
-# Remove duplicates
-CORS_ALLOWED_ORIGINS = list(set(CORS_ALLOWED_ORIGINS))
+# Extra origins (for example the client's own domain) come from Render.
+CORS_ALLOWED_ORIGINS = sorted(
+    set(CORS_ALLOWED_ORIGINS + env_list("CORS_ALLOWED_ORIGINS"))
+)
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -106,24 +121,19 @@ CORS_ALLOW_CREDENTIALS = True
 # CSRF
 # ============================================================
 
-CSRF_TRUSTED_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "https://auravive1.onrender.com",
-]
+CSRF_TRUSTED_ORIGINS = ["https://auravive1.onrender.com"]
 
-# Also allow additional origins from Render environment variables
-extra_csrf_origins = os.getenv("CSRF_TRUSTED_ORIGINS", "")
+if DEBUG:
+    CSRF_TRUSTED_ORIGINS += [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
 
-if extra_csrf_origins:
-    CSRF_TRUSTED_ORIGINS.extend(
-        origin.strip()
-        for origin in extra_csrf_origins.split(",")
-        if origin.strip()
-    )
-
-# Remove duplicates
-CSRF_TRUSTED_ORIGINS = list(set(CSRF_TRUSTED_ORIGINS))
+CSRF_TRUSTED_ORIGINS = sorted(
+    set(CSRF_TRUSTED_ORIGINS + env_list("CSRF_TRUSTED_ORIGINS"))
+)
 
 
 # ============================================================
@@ -164,6 +174,13 @@ WSGI_APPLICATION = "auravive_api.wsgi.application"
 # ============================================================
 # DATABASE
 # ============================================================
+
+# In production a missing database URL must be a loud error, not a silent
+# fallback to a SQLite file that Render wipes on every deploy.
+if not DEBUG and not os.getenv("DATABASE_URL"):
+    raise ImproperlyConfigured(
+        "The DATABASE_URL environment variable is required when DEBUG is False."
+    )
 
 DATABASES = {
     "default": dj_database_url.config(
@@ -211,7 +228,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = "en-us"
 
-TIME_ZONE = "UTC"
+TIME_ZONE = "Africa/Nairobi"
 
 USE_I18N = True
 
@@ -226,14 +243,23 @@ STATIC_URL = "/static/"
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-STATICFILES_STORAGE = (
-    "whitenoise.storage.CompressedManifestStaticFilesStorage"
-)
+# Django 5.1+ uses STORAGES (the old STATICFILES_STORAGE setting is ignored).
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+    },
+}
 
 
 # ============================================================
 # MEDIA FILES
 # ============================================================
+# NOTE: Render's disk is wiped on every deploy. Uploaded files (profile
+# pictures, journal media, community posts) need external storage such as
+# Cloudinary or S3 before this platform goes live with real users.
 
 MEDIA_URL = "/media/"
 
@@ -258,6 +284,13 @@ AUTH_USER_MODEL = "accounts.User"
 # DJANGO REST FRAMEWORK
 # ============================================================
 
+DEFAULT_RENDERER_CLASSES = ["rest_framework.renderers.JSONRenderer"]
+
+if DEBUG:
+    DEFAULT_RENDERER_CLASSES.append(
+        "rest_framework.renderers.BrowsableAPIRenderer"
+    )
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework_simplejwt.authentication.JWTAuthentication",
@@ -266,6 +299,8 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
     ),
+
+    "DEFAULT_RENDERER_CLASSES": DEFAULT_RENDERER_CLASSES,
 
     "DEFAULT_PAGINATION_CLASS": (
         "rest_framework.pagination.PageNumberPagination"
@@ -276,6 +311,21 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
     ],
+
+    # Rate limits. The general limits are generous because many Kenyan mobile
+    # users share one network address. "auth" and "ai_chat" are tighter and
+    # apply to views that opt in with throttle_scope.
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ),
+
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "300/min",
+        "user": "600/min",
+        "auth": "20/min",
+        "ai_chat": "30/hour",
+    },
 }
 
 
@@ -317,13 +367,15 @@ SIMPLE_JWT = {
 # ============================================================
 
 if not DEBUG:
+    # Render terminates HTTPS at its proxy. Without this header Django
+    # would think every request is plain HTTP and redirect forever.
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
     SECURE_SSL_REDIRECT = True
 
     SESSION_COOKIE_SECURE = True
 
     CSRF_COOKIE_SECURE = True
-
-    SECURE_BROWSER_XSS_FILTER = True
 
     SECURE_CONTENT_TYPE_NOSNIFF = True
 
@@ -333,10 +385,36 @@ if not DEBUG:
 
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 
-    SECURE_HSTS_PRELOAD = True
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "standard": {
+            "format": "%(asctime)s %(levelname)s %(name)s: %(message)s",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "standard",
+        },
+    },
+    "root": {
+        "handlers": ["console"],
+        "level": os.getenv("LOG_LEVEL", "INFO"),
+    },
+}
 
 
+# ============================================================
 # AI COMPANION
+# ============================================================
+
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv(
     "GROQ_MODEL",
