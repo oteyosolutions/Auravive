@@ -2,14 +2,17 @@ import logging
 import re
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from groq import Groq, APIConnectionError, APIStatusError, RateLimitError
 
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from .models import (
@@ -17,6 +20,12 @@ from .models import (
     AIChatMessage,
     Booking,
     Psychologist,
+)
+from .safety import (
+    CRISIS_HELP_LINES,
+    EMERGENCY_NUMBERS,
+    crisis_response_text,
+    is_crisis_message,
 )
 from .serializers import (
     AIChatSessionSerializer,
@@ -28,7 +37,8 @@ logger = logging.getLogger(__name__)
 
 
 SYSTEM_PROMPT = """
-You are Auravive AI Companion, a supportive emotional wellness assistant.
+You are Auravive AI Companion, a supportive emotional wellness assistant
+for people in Kenya.
 
 Your role:
 - Listen with empathy and respect.
@@ -36,11 +46,13 @@ Your role:
 - Suggest practical, low-risk wellness activities.
 - Encourage healthy coping strategies.
 - Recommend professional support when appropriate.
+- Reply in the language the user writes in (English, Swahili or Sheng).
 
 Important boundaries:
 - You are an AI assistant, not a doctor, therapist, or psychologist.
 - Never diagnose mental or physical health conditions.
 - Never prescribe medication or recommend changing medication.
+- Never describe methods, means or instructions for suicide or self-harm.
 - Never claim that a conversation is completely confidential.
 - Never claim that a professional is licensed unless this has been verified.
 - Do not pretend to have booked an appointment.
@@ -56,32 +68,9 @@ Use warm, clear, natural language. Avoid unnecessarily long responses.
 """
 
 
-CRISIS_PATTERNS = [
-    r"\bkill myself\b",
-    r"\bend my life\b",
-    r"\bwant to die\b",
-    r"\bi am going to suicide\b",
-    r"\bi plan to suicide\b",
-    r"\bhurt myself\b",
-    r"\bself[- ]harm\b",
-    r"\bsuicidal thoughts\b",
-]
-
-
-CRISIS_RESPONSE = (
-    "I'm really sorry you're going through this. Thank you for telling me. "
-    "Your safety matters, and you deserve support right now.\n\n"
-    "If you might hurt yourself or are in immediate danger, please contact "
-    "local emergency services or go to the nearest hospital emergency "
-    "department now. If possible, tell someone you trust and ask them to "
-    "stay with you. Move away from anything you might use to hurt yourself.\n\n"
-    "Are you in immediate danger right now, or have you already hurt yourself?"
-)
-
-
-def is_crisis_message(message):
-    text = message.lower()
-    return any(re.search(pattern, text) for pattern in CRISIS_PATTERNS)
+class AIChatThrottle(UserRateThrottle):
+    """Hourly limit on AI replies. Uses the 'ai_chat' rate from settings."""
+    scope = "ai_chat"
 
 
 class AISessionListCreateView(APIView):
@@ -181,9 +170,10 @@ class AIChatView(APIView):
                 title="New conversation"
             )
 
-        # Immediate safety response for explicit high-risk messages.
+        # Safety check comes first and is never rate-limited, so a person in
+        # distress always gets help.
         if is_crisis_message(message):
-            user_message = AIChatMessage.objects.create(
+            AIChatMessage.objects.create(
                 session=session,
                 role="user",
                 content=message
@@ -192,7 +182,7 @@ class AIChatView(APIView):
             assistant_message = AIChatMessage.objects.create(
                 session=session,
                 role="assistant",
-                content=CRISIS_RESPONSE
+                content=crisis_response_text()
             )
 
             session.updated_at = timezone.now()
@@ -207,7 +197,30 @@ class AIChatView(APIView):
                 "needs_psychologist": False,
                 "booking_context": None,
                 "safety_response": True,
+                "crisis_resources": {
+                    "emergency": EMERGENCY_NUMBERS,
+                    "helplines": CRISIS_HELP_LINES,
+                },
             })
+
+        # Rate limit applies to normal AI replies only.
+        throttle = AIChatThrottle()
+
+        if not throttle.allow_request(request, self):
+            wait = throttle.wait()
+            headers = {"Retry-After": str(int(wait))} if wait else {}
+
+            return Response(
+                {
+                    "error": (
+                        "You have reached the hourly chat limit. Please try "
+                        "again later. If you need urgent help, call "
+                        f"{EMERGENCY_NUMBERS}."
+                    )
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers=headers
+            )
 
         if not settings.GROQ_API_KEY:
             return Response(
@@ -319,6 +332,7 @@ class AIChatView(APIView):
             "needs_psychologist": booking_intent,
             "booking_context": message[:500] if booking_intent else None,
             "safety_response": False,
+            "crisis_resources": None,
         })
 
 
@@ -352,6 +366,14 @@ class AIBookPsychologistView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        try:
+            psychologist_id = int(psychologist_id)
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "Please choose a valid professional."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         appointment_time = parse_datetime(str(scheduled_date or ""))
 
         if not appointment_time:
@@ -372,30 +394,48 @@ class AIBookPsychologistView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        psychologist = Psychologist.objects.filter(
-            id=psychologist_id,
-            is_available=True
-        ).first()
+        # Lock the psychologist row so two people cannot book the same slot
+        # at the same moment.
+        with transaction.atomic():
+            psychologist = Psychologist.objects.select_for_update().filter(
+                id=psychologist_id,
+                is_available=True
+            ).first()
 
-        if not psychologist:
-            return Response(
-                {"error": "This professional is unavailable."},
-                status=status.HTTP_400_BAD_REQUEST
+            if not psychologist:
+                return Response(
+                    {"error": "This professional is unavailable."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            try:
+                BookingSerializer()._check_conflict(
+                    psychologist, appointment_time, duration
+                )
+            except ValidationError:
+                return Response(
+                    {
+                        "error": (
+                            "This time slot is already booked. "
+                            "Please choose another time."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            booking = Booking.objects.create(
+                user=request.user,
+                booking_type="psychologist",
+                psychologist=psychologist,
+                scheduled_date=appointment_time,
+                duration_minutes=duration,
+                session_type=session_type,
+                notes=str(notes)[:2000],
+                status="pending",
+                is_virtual=True,
+                amount_paid=0,
+                payment_status="pending",
             )
-
-        booking = Booking.objects.create(
-            user=request.user,
-            booking_type="psychologist",
-            psychologist=psychologist,
-            scheduled_date=appointment_time,
-            duration_minutes=duration,
-            session_type=session_type,
-            notes=str(notes)[:2000],
-            status="pending",
-            is_virtual=True,
-            amount_paid=0,
-            payment_status="pending",
-        )
 
         return Response(
             {
