@@ -1,7 +1,7 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 
 // Layout
 import Layout from './components/Layout/Layout';
@@ -30,7 +30,7 @@ import GetHelp from './pages/GetHelp/GetHelp';
 function App() {
   return (
     <Router>
-      <AnimatePresence mode="wait">
+      
         <Toaster
           position="top-right"
           toastOptions={{
@@ -97,7 +97,7 @@ function App() {
             </Route>
           </Routes>
         </motion.div>
-      </AnimatePresence>
+      
     </Router>
   );
 }

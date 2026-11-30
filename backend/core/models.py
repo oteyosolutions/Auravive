@@ -333,12 +333,13 @@ class Psychologist(models.Model):
     def __str__(self):
         return f"Dr. {self.name}"
 
+
 class Booking(models.Model):
     BOOKING_TYPES = [
         ('psychologist', 'Psychologist Session'),
         ('trainer', 'Trainer Session'),
     ]
-    
+
     STATUS_CHOICES = [
         ('pending', 'Pending'),
         ('confirmed', 'Confirmed'),
@@ -346,37 +347,111 @@ class Booking(models.Model):
         ('cancelled', 'Cancelled'),
         ('rescheduled', 'Rescheduled'),
     ]
-    
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='bookings')
+
+    SESSION_TYPE_CHOICES = [
+        ('audio', 'Audio Call'),
+        ('video', 'Video Call'),
+    ]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='bookings'
+    )
     booking_type = models.CharField(max_length=20, choices=BOOKING_TYPES)
-    
+
+    session_type = models.CharField(
+        max_length=10,
+        choices=SESSION_TYPE_CHOICES,
+        default='video'
+    )
+
     # For psychologist
-    psychologist = models.ForeignKey(Psychologist, on_delete=models.SET_NULL, null=True, blank=True, related_name='bookings')
-    
+    psychologist = models.ForeignKey(
+        Psychologist,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bookings'
+    )
+
     # For trainer
     trainer_name = models.CharField(max_length=100, blank=True)
     trainer_specialty = models.CharField(max_length=100, blank=True)
-    
+
     scheduled_date = models.DateTimeField()
     duration_minutes = models.IntegerField(default=60)
     notes = models.TextField(blank=True)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='pending'
+    )
     is_virtual = models.BooleanField(default=True)
-    
+
     # Payment
-    amount_paid = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    amount_paid = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0
+    )
     payment_status = models.CharField(max_length=20, default='pending')
-    
+
     # Feedback
     rating = models.IntegerField(null=True, blank=True)
     feedback = models.TextField(blank=True)
-    
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    
+
     class Meta:
         db_table = 'bookings'
         ordering = ['-scheduled_date']
-    
+
     def __str__(self):
-        return f"{self.user.email} - {self.get_booking_type_display()} on {self.scheduled_date}"
+        return (
+            f"{self.user.email} - "
+            f"{self.get_booking_type_display()} on {self.scheduled_date}"
+        )
+
+# ============ AI COMPANION ============
+
+class AIChatSession(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='ai_chat_sessions'
+    )
+    title = models.CharField(max_length=200, default='New conversation')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'ai_chat_sessions'
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f"{self.user.email} - {self.title}"
+
+
+class AIChatMessage(models.Model):
+    ROLE_CHOICES = [
+        ('user', 'User'),
+        ('assistant', 'Assistant'),
+    ]
+
+    session = models.ForeignKey(
+        AIChatSession,
+        on_delete=models.CASCADE,
+        related_name='messages'
+    )
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES)
+    content = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'ai_chat_messages'
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f"{self.role} - Session {self.session_id}"

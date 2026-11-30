@@ -4,6 +4,7 @@ from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import *
 from .serializers import *
+from django.utils import timezone
 
 class MoodViewSet(viewsets.ModelViewSet):
     serializer_class = MoodSerializer
@@ -81,6 +82,30 @@ class MindfulnessActivityViewSet(viewsets.ReadOnlyModelViewSet):
         activities = self.get_queryset()[:5]
         serializer = self.get_serializer(activities, many=True)
         return Response(serializer.data)
+
+
+
+
+class MindfulnessSessionViewSet(viewsets.ModelViewSet):
+    serializer_class = MindfulnessSessionSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return MindfulnessSession.objects.filter(
+            user=self.request.user
+        ).select_related('activity')
+
+    def perform_create(self, serializer):
+        activity = serializer.validated_data['activity']
+
+        if activity.is_premium and not self.request.user.is_premium:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied(
+                'A premium subscription is required for this activity.'
+            )
+
+        serializer.save(user=self.request.user)
+
 
 class CommunityPostViewSet(viewsets.ModelViewSet):
     serializer_class = CommunityPostSerializer
@@ -178,20 +203,142 @@ class CourseViewSet(viewsets.ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_fields = ['is_premium']
     search_fields = ['title', 'description', 'instructor']
-    
+
+    def get_permissions(self):
+        protected_actions = [
+            'enroll',
+            'unenroll',
+            'enrolled',
+            'progress',
+            'lesson_progress',
+        ]
+
+        if self.action in protected_actions:
+            return [permissions.IsAuthenticated()]
+
+        return [permissions.AllowAny()]
+
     @action(detail=True, methods=['post'])
     def enroll(self, request, pk=None):
         course = self.get_object()
-        if request.user not in course.enrolled.all():
-            course.enrolled.add(request.user)
+
+        if course.is_premium and not request.user.is_premium:
+            return Response(
+                {'detail': 'A premium subscription is required.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        course.enrolled.add(request.user)
+
         return Response({'status': 'enrolled successfully'})
-    
+
     @action(detail=True, methods=['post'])
     def unenroll(self, request, pk=None):
         course = self.get_object()
-        if request.user in course.enrolled.all():
-            course.enrolled.remove(request.user)
+        course.enrolled.remove(request.user)
+
         return Response({'status': 'unenrolled successfully'})
+
+    @action(detail=False, methods=['get'])
+    def enrolled(self, request):
+        courses = Course.objects.filter(
+            enrolled=request.user
+        ).distinct()
+
+        serializer = self.get_serializer(courses, many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def progress(self, request, pk=None):
+        course = self.get_object()
+
+        if not course.enrolled.filter(id=request.user.id).exists():
+            return Response(
+                {'detail': 'You are not enrolled in this course.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        total = course.lessons.count()
+
+        completed = EnrollmentProgress.objects.filter(
+            user=request.user,
+            course=course,
+            is_completed=True
+        ).count()
+
+        percentage = round((completed / total) * 100) if total else 0
+
+        return Response({
+            'course_id': course.id,
+            'total_lessons': total,
+            'completed_lessons': completed,
+            'progress_percentage': percentage,
+        })
+
+    @action(
+        detail=True,
+        methods=['post'],
+        url_path=r'lessons/(?P<lesson_id>[^/.]+)/progress'
+    )
+    def lesson_progress(self, request, pk=None, lesson_id=None):
+        course = self.get_object()
+
+        try:
+            lesson = CourseLesson.objects.get(
+                id=lesson_id,
+                course=course
+            )
+        except CourseLesson.DoesNotExist:
+            return Response(
+                {'detail': 'Lesson not found.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        is_enrolled = course.enrolled.filter(
+            id=request.user.id
+        ).exists()
+
+        if not is_enrolled and not lesson.is_free:
+            return Response(
+                {'detail': 'Enroll in this course to access this lesson.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if (
+            course.is_premium
+            and not request.user.is_premium
+            and not lesson.is_free
+        ):
+            return Response(
+                {'detail': 'A premium subscription is required.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        is_completed = request.data.get('is_completed', True)
+
+        if not isinstance(is_completed, bool):
+            return Response(
+                {'detail': 'is_completed must be true or false.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        progress, created = EnrollmentProgress.objects.update_or_create(
+            user=request.user,
+            course=course,
+            lesson=lesson,
+            defaults={
+                'is_completed': is_completed,
+                'completed_at': timezone.now() if is_completed else None,
+            }
+        )
+
+        serializer = EnrollmentProgressSerializer(progress)
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        )
+
 
 class PsychologistViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Psychologist.objects.filter(is_available=True)

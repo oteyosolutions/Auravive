@@ -18,8 +18,6 @@ import {
   SunIcon,
   FireIcon,
   TrophyIcon,
-  MeditationIcon,
-  BrainIcon,
 } from '@heroicons/react/24/outline';
 import ActivityCard from './components/ActivityCard';
 import ActivityPlayer from './components/ActivityPlayer';
