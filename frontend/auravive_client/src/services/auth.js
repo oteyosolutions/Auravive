@@ -1,4 +1,4 @@
-import api from './api';
+import api, { clearSession } from './api';
 
 export const authService = {
   login: async (email, password) => {
@@ -16,18 +16,32 @@ export const authService = {
   },
 
   logout: () => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user');
+    clearSession();
   },
 
+  isLoggedIn: () => !!localStorage.getItem('access_token'),
+
   getCurrentUser: () => {
-    const user = localStorage.getItem('user');
-    return user ? JSON.parse(user) : null;
+    try {
+      const raw = localStorage.getItem('user');
+      return raw ? JSON.parse(raw) : null;
+    } catch (error) {
+      // A damaged saved value must never crash the app.
+      clearSession();
+      return null;
+    }
+  },
+
+  // Gets the latest profile from the server (for example after an admin
+  // changes the plan) and saves it.
+  fetchProfile: async () => {
+    const response = await api.get('/auth/profile/');
+    localStorage.setItem('user', JSON.stringify(response.data));
+    return response.data;
   },
 
   updateProfile: async (data) => {
-    const response = await api.put('/auth/profile/', data);
+    const response = await api.patch('/auth/profile/', data);
     const user = response.data;
     localStorage.setItem('user', JSON.stringify(user));
     return user;
