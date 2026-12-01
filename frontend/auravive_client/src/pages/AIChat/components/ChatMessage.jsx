@@ -1,4 +1,3 @@
-
 import React from 'react';
 import {
   SparklesIcon,
@@ -6,6 +5,7 @@ import {
   CalendarIcon,
 } from '@heroicons/react/24/outline';
 import { formatDistanceToNow } from 'date-fns';
+import CrisisHelp from './CrisisHelp';
 
 const ChatMessage = ({
   message,
@@ -15,6 +15,7 @@ const ChatMessage = ({
 }) => {
   const isUser = message.role === 'user';
   const isWelcome = message.isWelcome;
+  const isSafety = !isUser && message.safety_response === true;
 
   const formatTime = (timestamp) => {
     if (!timestamp) return '';
@@ -39,6 +40,18 @@ const ChatMessage = ({
     ? message.suggestions
     : [];
 
+  let bubbleStyle = 'bg-gray-100 text-gray-900';
+
+  if (isUser) {
+    bubbleStyle =
+      'bg-gradient-to-r from-indigo-600 to-indigo-700 text-white';
+  } else if (isSafety) {
+    bubbleStyle = 'bg-red-50 text-gray-900 border border-red-200';
+  } else if (isWelcome) {
+    bubbleStyle =
+      'bg-gradient-to-r from-purple-100 to-indigo-100 text-gray-900 border border-purple-200';
+  }
+
   return (
     <div
       className={`flex items-start space-x-3 ${
@@ -52,7 +65,7 @@ const ChatMessage = ({
             {user?.profile_picture ? (
               <img
                 src={user.profile_picture}
-                alt={user?.full_name || 'User'}
+                alt={user?.first_name || 'You'}
                 className="w-8 h-8 rounded-full object-cover"
               />
             ) : (
@@ -67,7 +80,7 @@ const ChatMessage = ({
       </div>
 
       {/* Message Content */}
-      <div className={`max-w-[80%] min-w-0 ${isUser ? 'order-first' : ''}`}>
+      <div className={`max-w-[85%] sm:max-w-[80%] min-w-0 ${isUser ? 'order-first' : ''}`}>
         {!isUser && (
           <p className="text-xs font-medium text-gray-500 mb-1 ml-1">
             AI Companion
@@ -75,19 +88,14 @@ const ChatMessage = ({
         )}
 
         {/* Message Bubble */}
-        <div
-          className={`rounded-2xl px-4 py-3 ${
-            isUser
-              ? 'bg-gradient-to-r from-indigo-600 to-indigo-700 text-white'
-              : isWelcome
-              ? 'bg-gradient-to-r from-purple-100 to-indigo-100 text-gray-900 border border-purple-200'
-              : 'bg-gray-100 text-gray-900'
-          }`}
-        >
+        <div className={`rounded-2xl px-4 py-3 ${bubbleStyle}`}>
           <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
             {message.content}
           </div>
         </div>
+
+        {/* Tappable crisis numbers on safety replies */}
+        {isSafety && <CrisisHelp resources={message.crisis_resources} />}
 
         {/* Booking Button */}
         {showBookingButton && (
@@ -121,7 +129,7 @@ const ChatMessage = ({
 
         {/* Timestamp */}
         <p
-          className={`text-xs text-gray-400 mt-1 ${
+          className={`text-xs text-gray-500 mt-1 ${
             isUser ? 'text-right' : ''
           }`}
         >

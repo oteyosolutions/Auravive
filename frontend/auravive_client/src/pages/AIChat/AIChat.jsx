@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import aiService from '../../services/aiService';
 import toast from 'react-hot-toast';
@@ -10,10 +11,14 @@ import {
   XMarkIcon,
   CalendarIcon,
   HeartIcon,
+  Bars3Icon,
+  LifebuoyIcon,
 } from '@heroicons/react/24/outline';
 import ChatMessage from './components/ChatMessage';
 import SessionList from './components/SessionList';
 import BookingModal from './components/BookingModal';
+import CrisisHelp from './components/CrisisHelp';
+import { getErrorMessage } from '../../utils/apiErrors';
 
 const WELCOME_MESSAGE = {
   id: 'welcome',
@@ -37,6 +42,9 @@ const AIChat = () => {
   const [showPsychologistSuggestion, setShowPsychologistSuggestion] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [bookingContext, setBookingContext] = useState(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [showCrisisPanel, setShowCrisisPanel] = useState(false);
+  const [limitNotice, setLimitNotice] = useState(null);
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
@@ -198,6 +206,8 @@ const AIChat = () => {
         activeSession.id
       );
 
+      setLimitNotice(null);
+
       const assistantMessage = {
         id: response?.id || `assistant-${Date.now()}`,
         role: 'assistant',
@@ -208,6 +218,8 @@ const AIChat = () => {
         suggestions: response?.suggestions || [],
         needs_psychologist: response?.needs_psychologist === true,
         booking_context: response?.booking_context || null,
+        safety_response: response?.safety_response === true,
+        crisis_resources: response?.crisis_resources || null,
       };
 
       setMessages((previous) => [...previous, assistantMessage]);
@@ -223,13 +235,32 @@ const AIChat = () => {
         previous.filter((message) => message.id !== userMessage.id)
       );
 
-      const errorMessage =
-        error.response?.data?.error ||
-        error.response?.data?.detail ||
-        error.message ||
-        'Failed to send your message. Please try again.';
+      // Give the person their words back, so nothing they wrote is lost.
+      setInput(messageText);
 
-      toast.error(errorMessage);
+      if (error.response?.status === 429) {
+        const seconds = Number(error.response.headers?.['retry-after']);
+
+        setLimitNotice({
+          minutes:
+            Number.isFinite(seconds) && seconds > 0
+              ? Math.ceil(seconds / 60)
+              : null,
+        });
+      } else {
+        const serverMessage =
+          error.response?.data?.error || error.response?.data?.detail;
+        const isPlainError = !error.response && !error.code;
+
+        toast.error(
+          serverMessage ||
+            (isPlainError && error.message) ||
+            getErrorMessage(
+              error,
+              'Failed to send your message. Please try again.'
+            )
+        );
+      }
     } finally {
       setIsTyping(false);
       setSending(false);
@@ -269,6 +300,16 @@ const AIChat = () => {
 
     setInput(quickMessages[action] || action);
     inputRef.current?.focus();
+  };
+
+  const handleSelectSession = (session) => {
+    setCurrentSession(session);
+    setSidebarOpen(false);
+  };
+
+  const handleNewChat = async () => {
+    await createNewSession();
+    setSidebarOpen(false);
   };
 
   const handleDeleteSession = async (id) => {
@@ -329,26 +370,49 @@ const AIChat = () => {
               style={{ animationDelay: '300ms' }}
             />
           </div>
+          <span className="sr-only">The AI companion is typing</span>
         </div>
       </div>
     );
   };
 
   return (
-    <div className="max-w-7xl mx-auto h-[calc(100vh-6rem)]">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-200 h-full flex overflow-hidden">
+    <div className="max-w-7xl mx-auto h-[calc(100dvh-6rem)]">
+      <div className="relative bg-white rounded-2xl shadow-sm border border-gray-200 h-full flex overflow-hidden">
 
-        {/* Session Sidebar */}
-        <div className="w-72 border-r border-gray-200 flex flex-col bg-gray-50">
-          <div className="p-4 border-b border-gray-200">
+        {/* Dark overlay behind the conversation list on phones */}
+        {sidebarOpen && (
+          <div
+            className="md:hidden absolute inset-0 bg-black/30 z-20"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Session Sidebar (a slide-over drawer on phones) */}
+        <aside
+          className={`${
+            sidebarOpen ? 'flex' : 'hidden'
+          } md:flex absolute md:static inset-y-0 left-0 z-30 w-72 max-w-[85%] md:max-w-none flex-col border-r border-gray-200 bg-gray-50`}
+        >
+          <div className="p-4 border-b border-gray-200 flex items-center gap-2">
             <button
               type="button"
-              onClick={createNewSession}
+              onClick={handleNewChat}
               disabled={sending}
-              className="w-full flex items-center justify-center space-x-2 bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50"
+              className="flex-1 flex items-center justify-center space-x-2 bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50"
             >
               <PlusCircleIcon className="w-5 h-5" />
               <span>New Chat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close conversations"
+              className="md:hidden p-2 text-gray-500 hover:bg-gray-200 rounded-lg"
+            >
+              <XMarkIcon className="w-5 h-5" />
             </button>
           </div>
 
@@ -356,41 +420,72 @@ const AIChat = () => {
             <SessionList
               sessions={sessions}
               currentSession={currentSession}
-              onSelect={setCurrentSession}
+              onSelect={handleSelectSession}
               onDelete={handleDeleteSession}
             />
           </div>
-        </div>
+        </aside>
 
         {/* Chat Area */}
         <div className="flex-1 flex flex-col min-w-0">
 
           {/* Chat Header */}
-          <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-white rounded-tr-2xl">
-            <div className="flex items-center space-x-3">
-              <div className="w-10 h-10 rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 flex items-center justify-center">
+          <div className="p-3 sm:p-4 border-b border-gray-200 flex items-center justify-between bg-white">
+            <div className="flex items-center space-x-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open conversations"
+                className="md:hidden p-2 -ml-1 text-gray-600 hover:bg-gray-100 rounded-lg"
+              >
+                <Bars3Icon className="w-6 h-6" />
+              </button>
+
+              <div className="w-10 h-10 rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 flex items-center justify-center flex-shrink-0">
                 <SparklesIcon className="w-6 h-6 text-white" />
               </div>
 
-              <div>
-                <h2 className="font-semibold text-gray-900">
+              <div className="min-w-0">
+                <h2 className="font-semibold text-gray-900 truncate">
                   AI Companion
                 </h2>
-                <p className="text-xs text-gray-500">
+                <p className="text-xs text-gray-500 truncate">
                   Emotional wellness support
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center space-x-2">
-              <div className="p-2 text-gray-400">
-                <HeartIcon className="w-5 h-5" />
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowCrisisPanel((open) => !open)}
+              aria-expanded={showCrisisPanel}
+              className="flex items-center space-x-1 px-3 py-2 rounded-lg text-sm font-medium text-red-700 bg-red-50 hover:bg-red-100 transition-colors flex-shrink-0"
+            >
+              <LifebuoyIcon className="w-5 h-5" />
+              <span>Urgent help</span>
+            </button>
           </div>
 
+          {/* Always-available crisis numbers */}
+          {showCrisisPanel && (
+            <div className="px-4 pb-3 bg-white border-b border-gray-200">
+              <CrisisHelp all />
+              <Link
+                to="/get-help"
+                className="mt-2 inline-block text-sm font-medium text-indigo-600 hover:text-indigo-700"
+              >
+                More support services
+              </Link>
+            </div>
+          )}
+
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-gray-50">
+          <div
+            className="flex-1 overflow-y-auto p-4 space-y-4 bg-gray-50"
+            role="log"
+            aria-live="polite"
+            aria-label="Conversation"
+          >
             {loading ? (
               <div className="flex items-center justify-center h-full">
                 <ArrowPathIcon className="w-8 h-8 text-indigo-600 animate-spin" />
@@ -432,14 +527,14 @@ const AIChat = () => {
             ) : (
               <>
                 {messages.map((message, index) => (
-  <ChatMessage
-    key={
-      message.id !== undefined &&
-      message.id !== null &&
-      String(message.id).trim() !== ''
-        ? `message-${message.id}`
-        : `message-fallback-${index}`
-    }
+                  <ChatMessage
+                    key={
+                      message.id !== undefined &&
+                      message.id !== null &&
+                      String(message.id).trim() !== ''
+                        ? `message-${message.id}`
+                        : `message-fallback-${index}`
+                    }
                     message={message}
                     user={user}
                     onBookPsychologist={handleBookPsychologist}
@@ -473,12 +568,6 @@ const AIChat = () => {
                       helpful. You can review available providers and
                       request a session.
                     </p>
-
-                    {bookingContext && (
-                      <div className="mt-2 text-xs text-gray-500 bg-white/50 rounded p-2">
-                        {bookingContext}
-                      </div>
-                    )}
                   </div>
                 </div>
 
@@ -513,8 +602,28 @@ const AIChat = () => {
             </div>
           )}
 
+          {/* Hourly limit notice (stays on screen, unlike a toast) */}
+          {limitNotice && (
+            <div
+              className="mx-4 mb-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+              role="alert"
+            >
+              <p className="font-medium">You have reached the hourly chat limit.</p>
+              <p className="mt-1">
+                {limitNotice.minutes
+                  ? `Please try again in about ${limitNotice.minutes} minute${
+                      limitNotice.minutes === 1 ? '' : 's'
+                    }.`
+                  : 'Please try again a little later.'}{' '}
+                Your message is still in the box. If you need support right now,
+                you can call:
+              </p>
+              <CrisisHelp />
+            </div>
+          )}
+
           {/* Input Area */}
-          <div className="p-4 border-t border-gray-200 bg-white rounded-b-2xl">
+          <div className="p-3 sm:p-4 border-t border-gray-200 bg-white">
             <div className="flex items-end space-x-2">
               <div className="flex-1 relative">
                 <textarea
@@ -523,6 +632,7 @@ const AIChat = () => {
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={handleKeyPress}
                   placeholder="Type your message..."
+                  aria-label="Type your message"
                   rows={1}
                   maxLength={4000}
                   className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent resize-none"
@@ -546,8 +656,12 @@ const AIChat = () => {
               </button>
             </div>
 
-            <p className="text-xs text-gray-400 mt-2 text-center">
+            <p className="text-xs text-gray-500 mt-2 text-center">
               AI support is not a substitute for professional or emergency care.
+              Your messages are sent to an AI service to generate replies.{' '}
+              <Link to="/privacy" className="underline hover:text-gray-700">
+                Privacy Policy
+              </Link>
             </p>
           </div>
         </div>
